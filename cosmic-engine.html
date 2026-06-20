@@ -1,0 +1,799 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+<title>Cosmic Engine — Infinite Psychedelic Visuals</title>
+<style>
+  *, *::before, *::after { margin: 0; padding: 0; box-sizing: border-box; }
+  html, body {
+    width: 100vw; height: 100vh;
+    overflow: hidden;
+    background: #000;
+    cursor: none;
+    touch-action: none;
+    -webkit-touch-callout: none;
+    -webkit-user-select: none;
+    user-select: none;
+  }
+  canvas {
+    display: block;
+    width: 100vw; height: 100vh;
+    position: fixed; top: 0; left: 0;
+  }
+  #hud {
+    position: fixed; bottom: 16px; left: 50%;
+    transform: translateX(-50%);
+    font: 11px/1 'Courier New', monospace;
+    color: rgba(255,255,255,0.25);
+    letter-spacing: 2px;
+    text-transform: uppercase;
+    pointer-events: none;
+    z-index: 10;
+    transition: opacity 0.6s;
+  }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<div id="hud">breathe · drift · click · transform</div>
+<script>
+// ═══════════════════════════════════════════════════════════════════
+// COSMIC ENGINE — Infinite Psychedelic Visual Engine
+// Pure math. No frameworks. No assets. Just code.
+// ═══════════════════════════════════════════════════════════════════
+
+(function () {
+  'use strict';
+
+  // ─── Canvas Setup ───────────────────────────────────────────────
+  const canvas = document.getElementById('c');
+  const ctx = canvas.getContext('2d', { alpha: false });
+  let W, H, cx, cy;
+
+  function resize() {
+    W = canvas.width = window.innerWidth;
+    H = canvas.height = window.innerHeight;
+    cx = W * 0.5;
+    cy = H * 0.5;
+  }
+  window.addEventListener('resize', resize);
+  resize();
+
+  // ─── Constants ──────────────────────────────────────────────────
+  const TAU = Math.PI * 2;
+  const MAX_PARTICLES = 6000;
+  const FLOW_COLS = 80;
+  const FLOW_ROWS = 50;
+  const FLOW_CELL_W = Math.ceil(W / FLOW_COLS) + 1;
+  const FLOW_CELL_H = Math.ceil(H / FLOW_ROWS) + 1;
+
+  // ─── Mutation State ─────────────────────────────────────────────
+  // Each "mode" defines the mathematical DNA of the visuals
+  const MODES = [
+    { name: 'cosmic-nebula',   flowFn: 0, shapeFn: 0, paletteFn: 0, trailAlpha: 0.018, particleStyle: 0 },
+    { name: 'trippy-matrix',   flowFn: 1, shapeFn: 1, paletteFn: 1, trailAlpha: 0.022, particleStyle: 1 },
+    { name: 'geo-kaleidoscope',flowFn: 2, shapeFn: 2, paletteFn: 2, trailAlpha: 0.028, particleStyle: 2 },
+    { name: 'fluid-plasma',    flowFn: 3, shapeFn: 3, paletteFn: 3, trailAlpha: 0.015, particleStyle: 3 },
+    { name: 'void-vortex',     flowFn: 4, shapeFn: 4, paletteFn: 4, trailAlpha: 0.020, particleStyle: 4 },
+    { name: 'crystal-shatter', flowFn: 5, shapeFn: 5, paletteFn: 5, trailAlpha: 0.032, particleStyle: 5 },
+  ];
+
+  let currentMode = { ...MODES[0] };
+  let targetMode  = { ...MODES[0] };
+  let morphT      = 1;          // 0→1 transition progress
+  let mutationCount = 0;
+
+  // ─── Time ───────────────────────────────────────────────────────
+  let t = 0;
+  let dt = 0;
+  let lastNow = performance.now();
+
+  // ─── Mouse / Touch State ────────────────────────────────────────
+  const mouse = { x: cx, y: cy, px: cx, py: cy, vx: 0, vy: 0, down: false, speed: 0, active: false };
+  let clickRipples = [];
+  let swiping = false;
+  let swipeSamples = [];
+
+  function updateMouse(nx, ny) {
+    mouse.px = mouse.x;
+    mouse.py = mouse.y;
+    mouse.x = nx;
+    mouse.y = ny;
+    mouse.vx = mouse.x - mouse.px;
+    mouse.vy = mouse.y - mouse.py;
+    mouse.speed = Math.sqrt(mouse.vx * mouse.vx + mouse.vy * mouse.vy);
+    mouse.active = true;
+  }
+
+  canvas.addEventListener('mousemove', e => updateMouse(e.clientX, e.clientY));
+  canvas.addEventListener('mousedown', e => { mouse.down = true; triggerMutation(e.clientX, e.clientY); });
+  canvas.addEventListener('mouseup',   () => { mouse.down = false; });
+  canvas.addEventListener('mouseleave',() => { mouse.active = false; });
+
+  canvas.addEventListener('touchstart', e => {
+    e.preventDefault();
+    const touch = e.touches[0];
+    updateMouse(touch.clientX, touch.clientY);
+    mouse.down = true;
+    swiping = true;
+    swipeSamples = [{ x: touch.clientX, y: touch.clientY, t: performance.now() }];
+  }, { passive: false });
+
+  canvas.addEventListener('touchmove', e => {
+    e.preventDefault();
+    const touch = e.touches[0];
+    updateMouse(touch.clientX, touch.clientY);
+    if (swiping) swipeSamples.push({ x: touch.clientX, y: touch.clientY, t: performance.now() });
+  }, { passive: false });
+
+  canvas.addEventListener('touchend', e => {
+    mouse.down = false;
+    swiping = false;
+    // Detect rapid swipe → mutation
+    if (swipeSamples.length > 2) {
+      const first = swipeSamples[0];
+      const last  = swipeSamples[swipeSamples.length - 1];
+      const elapsed = last.t - first.t;
+      const dist = Math.hypot(last.x - first.x, last.y - first.y);
+      if (elapsed < 400 && dist > 80) {
+        triggerMutation(last.x, last.y);
+      }
+    }
+    swipeSamples = [];
+  });
+
+  // ─── Cosmic Shatter / Mutation ──────────────────────────────────
+  function triggerMutation(mx, my) {
+    mutationCount++;
+    // Pick a different mode
+    let next;
+    do { next = MODES[Math.floor(Math.random() * MODES.length)]; } while (next.name === currentMode.name && MODES.length > 1);
+
+    targetMode  = { ...next };
+    // Randomize some parameters for infinite uniqueness
+    targetMode.flowFn  = (targetMode.flowFn + Math.floor(Math.random() * 3)) % 6;
+    targetMode.shapeFn = (targetMode.shapeFn + Math.floor(Math.random() * 3)) % 6;
+    targetMode.paletteFn = (targetMode.paletteFn + Math.floor(Math.random() * 3)) % 6;
+    targetMode.trailAlpha = 0.014 + Math.random() * 0.025;
+    morphT = 0;
+
+    // Spawn click ripple
+    clickRipples.push({ x: mx, y: my, r: 0, maxR: 250 + Math.random() * 300, alpha: 0.8, speed: 2 + Math.random() * 3 });
+    // Spawn burst particles (gentle)
+    spawnBurst(mx, my, 60 + Math.floor(Math.random() * 100));
+
+    // Soft flash
+    glitchFlash = 0.5;
+  }
+
+  let glitchFlash = 0;
+
+  // ─── Flow Field (Typed Array) ───────────────────────────────────
+  const flowField = new Float32Array(FLOW_COLS * FLOW_ROWS * 2); // angle, magnitude per cell
+
+  function lerp(a, b, t) { return a + (b - a) * t; }
+
+  // Six distinct flow field generators
+  const flowGenerators = [
+    // 0: Cosmic Nebula — smooth, peaceful swirling
+    function(col, row, time) {
+      const nx = col / FLOW_COLS;
+      const ny = row / FLOW_ROWS;
+      const angle = Math.sin(nx * 4 + time * 0.18) * Math.cos(ny * 3 + time * 0.12) * TAU
+                  + Math.sin((nx + ny) * 2.5 + time * 0.09) * Math.PI;
+      const mag = 0.5 + 0.5 * Math.sin(nx * 3 + ny * 2 + time * 0.2);
+      return [angle, mag];
+    },
+    // 1: Trippy Matrix — flowing angular drift
+    function(col, row, time) {
+      const nx = col / FLOW_COLS;
+      const ny = row / FLOW_ROWS;
+      const angle = (Math.floor(nx * 8 + time * 0.06) + Math.floor(ny * 6 + time * 0.05)) * TAU * 0.25
+                  + Math.sin(time * 0.25) * Math.PI * 0.5;
+      const mag = 0.3 + 0.7 * Math.abs(Math.sin(nx * 10 + time * 0.3) * Math.cos(ny * 8 + time * 0.2));
+      return [angle, mag];
+    },
+    // 2: Geometric Kaleidoscope — flowing rotational symmetry
+    function(col, row, time) {
+      const nx = (col / FLOW_COLS - 0.5) * 2;
+      const ny = (row / FLOW_ROWS - 0.5) * 2;
+      const dist = Math.sqrt(nx * nx + ny * ny);
+      const baseAngle = Math.atan2(ny, nx);
+      const symmetry = Math.round(baseAngle / (TAU / 6)) * (TAU / 6);
+      const angle = symmetry + Math.sin(dist * 6 - time * 0.28) * 1.2 + time * 0.06;
+      const mag = 0.4 + 0.6 * Math.abs(Math.sin(dist * 4 + time * 0.18));
+      return [angle, mag];
+    },
+    // 3: Fluid Plasma — flowing perlin-like drift
+    function(col, row, time) {
+      const nx = col / FLOW_COLS;
+      const ny = row / FLOW_ROWS;
+      const a1 = Math.sin(nx * 5.2 + time * 0.14) * Math.cos(ny * 4.1 + time * 0.1);
+      const a2 = Math.sin((nx + ny) * 3.3 + time * 0.18);
+      const a3 = Math.cos(nx * 2.7 - ny * 3.8 + time * 0.12);
+      const angle = (a1 + a2 + a3) * TAU * 0.5;
+      const mag = 0.3 + 0.7 * (0.5 + 0.5 * Math.sin(a1 * 3 + time * 0.22));
+      return [angle, mag];
+    },
+    // 4: Void Vortex — flowing spiral inward
+    function(col, row, time) {
+      const nx = (col / FLOW_COLS - 0.5) * 2;
+      const ny = (row / FLOW_ROWS - 0.5) * 2;
+      const dist = Math.max(0.01, Math.sqrt(nx * nx + ny * ny));
+      const baseAngle = Math.atan2(ny, nx);
+      const spiralAngle = baseAngle + Math.PI * 0.5 + 0.5 / dist + Math.sin(time * 0.16) * 0.5;
+      const angle = spiralAngle + Math.sin(dist * 8 - time * 0.35) * 0.8;
+      const mag = 0.2 + 0.8 / (1 + dist * 3);
+      return [angle, mag];
+    },
+    // 5: Crystal Shatter — flowing angular shift
+    function(col, row, time) {
+      const nx = col / FLOW_COLS;
+      const ny = row / FLOW_ROWS;
+      const quantX = Math.floor(nx * 12) / 12;
+      const quantY = Math.floor(ny * 12) / 12;
+      const angle = (quantX * 7 + quantY * 11 + Math.sin(time * 0.22) * 2) % TAU;
+      const mag = 0.5 + 0.5 * Math.sin(quantX * 5 + quantY * 3 + time * 0.35);
+      return [angle, mag];
+    },
+  ];
+
+  function updateFlowField(time) {
+    const fnIdxA = currentMode.flowFn;
+    const fnIdxB = targetMode.flowFn;
+    const mt = morphT;
+    for (let row = 0; row < FLOW_ROWS; row++) {
+      for (let col = 0; col < FLOW_COLS; col++) {
+        const idx = (row * FLOW_COLS + col) * 2;
+        const [aA, mA] = flowGenerators[fnIdxA](col, row, time);
+        const [aB, mB] = flowGenerators[fnIdxB](col, row, time);
+        // Lerp angle via shortest path
+        let da = aB - aA;
+        if (da > Math.PI) da -= TAU;
+        if (da < -Math.PI) da += TAU;
+        flowField[idx]     = aA + da * mt;
+        flowField[idx + 1] = lerp(mA, mB, mt);
+      }
+    }
+  }
+
+  function sampleFlow(x, y) {
+    const col = Math.floor(x / W * FLOW_COLS);
+    const row = Math.floor(y / H * FLOW_ROWS);
+    if (col < 0 || col >= FLOW_COLS || row < 0 || row >= FLOW_ROWS) return [0, 0.5];
+    const idx = (row * FLOW_COLS + col) * 2;
+    return [flowField[idx], flowField[idx + 1]];
+  }
+
+  // ─── Color Palettes (peaceful, flowing cycling) ────────────────
+  const palettes = [
+    // 0: Cosmic Nebula — deep, warm
+    function(t, offset) {
+      const r = Math.sin(t * 0.3 + offset) * 80 + 120;
+      const g = Math.sin(t * 0.25 + offset + 2.1) * 50 + 50;
+      const b = Math.sin(t * 0.35 + offset + 4.2) * 90 + 130;
+      return [r, g, b];
+    },
+    // 1: Trippy Matrix (muted teal + sage)
+    function(t, offset) {
+      const r = Math.sin(t * 0.2 + offset) * 40 + 40;
+      const g = Math.sin(t * 0.25 + offset + 1.0) * 80 + 100;
+      const b = Math.sin(t * 0.18 + offset + 2.5) * 70 + 100;
+      return [r, g, b];
+    },
+    // 2: Kaleidoscope (soft rainbow)
+    function(t, offset) {
+      const r = Math.sin(t * 0.5 + offset) * 90 + 120;
+      const g = Math.sin(t * 0.5 + offset + 2.094) * 90 + 120;
+      const b = Math.sin(t * 0.5 + offset + 4.189) * 90 + 120;
+      return [r, g, b];
+    },
+    // 3: Fluid Plasma (dusty rose + warm amber)
+    function(t, offset) {
+      const r = Math.sin(t * 0.35 + offset + 1) * 80 + 130;
+      const g = Math.sin(t * 0.28 + offset + 3.5) * 50 + 70;
+      const b = Math.sin(t * 0.4 + offset + 0.5) * 80 + 120;
+      return [r, g, b];
+    },
+    // 4: Void Vortex (deep indigo + soft cyan)
+    function(t, offset) {
+      const r = Math.sin(t * 0.2 + offset + 2) * 70 + 90;
+      const g = Math.sin(t * 0.25 + offset + 4) * 60 + 70;
+      const b = Math.sin(t * 0.15 + offset + 0.5) * 80 + 130;
+      return [r, g, b];
+    },
+    // 5: Crystal Shatter (pale lavender + silver)
+    function(t, offset) {
+      const base = Math.sin(t * 0.6 + offset) * 40 + 170;
+      const r = Math.min(255, base + Math.sin(t * 0.8 + offset) * 30);
+      const g = Math.min(255, base + Math.sin(t * 0.8 + offset + 2) * 30);
+      const b = Math.min(255, base + Math.sin(t * 0.8 + offset + 4) * 40);
+      return [r, g, b];
+    },
+  ];
+
+  function getColor(time, offset) {
+    const pA = palettes[currentMode.paletteFn](time, offset);
+    const pB = palettes[targetMode.paletteFn](time, offset);
+    return [
+      lerp(pA[0], pB[0], morphT),
+      lerp(pA[1], pB[1], morphT),
+      lerp(pA[2], pB[2], morphT),
+    ];
+  }
+
+  // ─── Particle System (Object Pool + Typed Arrays) ───────────────
+  const PX = new Float32Array(MAX_PARTICLES);  // x
+  const PY = new Float32Array(MAX_PARTICLES);  // y
+  const PVX = new Float32Array(MAX_PARTICLES); // vx
+  const PVY = new Float32Array(MAX_PARTICLES); // vy
+  const PAGE = new Float32Array(MAX_PARTICLES); // age (0..1 normalized)
+  const PLIFE = new Float32Array(MAX_PARTICLES); // max life in seconds
+  const PSIZE = new Float32Array(MAX_PARTICLES); // size
+  const PCOL = new Float32Array(MAX_PARTICLES * 3); // r,g,b
+  const PALIVE = new Uint8Array(MAX_PARTICLES); // alive flag
+
+  let pCount = 0;
+  let spawnAccum = 0;
+
+  function spawnParticle(x, y, vx, vy, size, life, r, g, b) {
+    // Find a dead slot
+    for (let i = 0; i < MAX_PARTICLES; i++) {
+      if (!PALIVE[i]) {
+        PX[i] = x; PY[i] = y;
+        PVX[i] = vx; PVY[i] = vy;
+        PAGE[i] = 0;
+        PLIFE[i] = life;
+        PSIZE[i] = size;
+        PCOL[i * 3] = r; PCOL[i * 3 + 1] = g; PCOL[i * 3 + 2] = b;
+        PALIVE[i] = 1;
+        pCount++;
+        return;
+      }
+    }
+  }
+
+  function spawnBurst(bx, by, count) {
+    for (let i = 0; i < count; i++) {
+      const angle = Math.random() * TAU;
+      const speed = 0.5 + Math.random() * 3;
+      const col = getColor(t + i * 0.01, i * 0.3);
+      spawnParticle(
+        bx, by,
+        Math.cos(angle) * speed, Math.sin(angle) * speed,
+        1 + Math.random() * 3,
+        1.5 + Math.random() * 4,
+        col[0], col[1], col[2]
+      );
+    }
+  }
+
+  function updateParticles(dtSec) {
+    pCount = 0;
+    for (let i = 0; i < MAX_PARTICLES; i++) {
+      if (!PALIVE[i]) continue;
+      pCount++;
+
+      PAGE[i] += dtSec / PLIFE[i];
+      if (PAGE[i] >= 1) { PALIVE[i] = 0; continue; }
+
+      // Flow field influence (peaceful but visible)
+      const [fAngle, fMag] = sampleFlow(PX[i], PY[i]);
+      PVX[i] += Math.cos(fAngle) * fMag * 35 * dtSec;
+      PVY[i] += Math.sin(fAngle) * fMag * 35 * dtSec;
+
+      // Mouse attraction (gentle pull)
+      if (mouse.active) {
+        const dx = mouse.x - PX[i];
+        const dy = mouse.y - PY[i];
+        const dist2 = dx * dx + dy * dy + 1;
+        const force = Math.min(mouse.speed * 40, 180) / dist2;
+        PVX[i] += dx * force * dtSec * 12;
+        PVY[i] += dy * force * dtSec * 12;
+      }
+
+      // Damping (smooth, calm drift)
+      PVX[i] *= 0.96;
+      PVY[i] *= 0.96;
+
+      PX[i] += PVX[i] * dtSec * 60;
+      PY[i] += PVY[i] * dtSec * 60;
+
+      // Wrap around
+      if (PX[i] < 0) PX[i] += W;
+      if (PX[i] > W) PX[i] -= W;
+      if (PY[i] < 0) PY[i] += H;
+      if (PY[i] > H) PY[i] -= H;
+    }
+  }
+
+  // ─── Ambient Spawner ────────────────────────────────────────────
+  function spawnAmbient(count) {
+    for (let i = 0; i < count; i++) {
+      const x = Math.random() * W;
+      const y = Math.random() * H;
+      const [fA, fM] = sampleFlow(x, y);
+      const col = getColor(t + x * 0.001, y * 0.002);
+      const styleIdx = Math.floor(lerp(currentMode.particleStyle, targetMode.particleStyle, morphT));
+      let size = 1 + Math.random() * 2;
+      if (styleIdx === 2) size = 2 + Math.random() * 4;
+      if (styleIdx === 5) size = 0.5 + Math.random() * 1.5;
+      spawnParticle(
+        x, y,
+        Math.cos(fA) * fM * 1.2, Math.sin(fA) * fM * 1.2,
+        size,
+        2 + Math.random() * 5,
+        col[0], col[1], col[2]
+      );
+    }
+  }
+
+  // ─── Shape Renderers ────────────────────────────────────────────
+  const shapeRenderers = [
+    // 0: Soft glowing dots (nebula)
+    function(i, alpha) {
+      const sz = PSIZE[i] * (1 - PAGE[i] * 0.5);
+      ctx.beginPath();
+      ctx.arc(PX[i], PY[i], sz, 0, TAU);
+      ctx.fillStyle = `rgba(${PCOL[i*3]|0},${PCOL[i*3+1]|0},${PCOL[i*3+2]|0},${alpha})`;
+      ctx.fill();
+    },
+    // 1: Short lines (matrix trails)
+    function(i, alpha) {
+      const len = PSIZE[i] * 3;
+      ctx.beginPath();
+      ctx.moveTo(PX[i], PY[i]);
+      ctx.lineTo(PX[i] - PVX[i] * len * 0.15, PY[i] - PVY[i] * len * 0.15);
+      ctx.strokeStyle = `rgba(${PCOL[i*3]|0},${PCOL[i*3+1]|0},${PCOL[i*3+2]|0},${alpha})`;
+      ctx.lineWidth = Math.max(0.5, PSIZE[i] * 0.6);
+      ctx.stroke();
+    },
+    // 2: Triangles (kaleidoscope)
+    function(i, alpha) {
+      const sz = PSIZE[i] * 2;
+      const angle = Math.atan2(PVY[i], PVX[i]);
+      ctx.save();
+      ctx.translate(PX[i], PY[i]);
+      ctx.rotate(angle);
+      ctx.beginPath();
+      ctx.moveTo(sz, 0);
+      ctx.lineTo(-sz * 0.6, sz * 0.5);
+      ctx.lineTo(-sz * 0.6, -sz * 0.5);
+      ctx.closePath();
+      ctx.fillStyle = `rgba(${PCOL[i*3]|0},${PCOL[i*3+1]|0},${PCOL[i*3+2]|0},${alpha})`;
+      ctx.fill();
+      ctx.restore();
+    },
+    // 3: Soft blobs (plasma)
+    function(i, alpha) {
+      const sz = PSIZE[i] * (1.5 + Math.sin(PAGE[i] * 4) * 0.5);
+      const grad = ctx.createRadialGradient(PX[i], PY[i], 0, PX[i], PY[i], sz * 2);
+      grad.addColorStop(0, `rgba(${PCOL[i*3]|0},${PCOL[i*3+1]|0},${PCOL[i*3+2]|0},${alpha})`);
+      grad.addColorStop(1, `rgba(${PCOL[i*3]|0},${PCOL[i*3+1]|0},${PCOL[i*3+2]|0},0)`);
+      ctx.fillStyle = grad;
+      ctx.fillRect(PX[i] - sz * 2, PY[i] - sz * 2, sz * 4, sz * 4);
+    },
+    // 4: Circles with rings (vortex)
+    function(i, alpha) {
+      const sz = PSIZE[i] * (1 - PAGE[i] * 0.3);
+      ctx.beginPath();
+      ctx.arc(PX[i], PY[i], sz, 0, TAU);
+      ctx.strokeStyle = `rgba(${PCOL[i*3]|0},${PCOL[i*3+1]|0},${PCOL[i*3+2]|0},${alpha})`;
+      ctx.lineWidth = 1;
+      ctx.stroke();
+    },
+    // 5: Small diamonds (crystal)
+    function(i, alpha) {
+      const sz = PSIZE[i] * 1.5;
+      ctx.beginPath();
+      ctx.moveTo(PX[i], PY[i] - sz);
+      ctx.lineTo(PX[i] + sz * 0.6, PY[i]);
+      ctx.lineTo(PX[i], PY[i] + sz);
+      ctx.lineTo(PX[i] - sz * 0.6, PY[i]);
+      ctx.closePath();
+      ctx.fillStyle = `rgba(${PCOL[i*3]|0},${PCOL[i*3+1]|0},${PCOL[i*3+2]|0},${alpha})`;
+      ctx.fill();
+    },
+  ];
+
+  function renderParticles() {
+    const styleIdx = Math.floor(lerp(currentMode.particleStyle, targetMode.particleStyle, morphT));
+    const renderer = shapeRenderers[styleIdx];
+
+    ctx.save();
+    ctx.globalCompositeOperation = 'screen';
+
+    for (let i = 0; i < MAX_PARTICLES; i++) {
+      if (!PALIVE[i]) continue;
+      const alpha = Math.max(0, 1 - PAGE[i]) * 0.85;
+      renderer(i, alpha);
+    }
+
+    ctx.restore();
+  }
+
+  // ─── Background Waves / Ambient Visuals ─────────────────────────
+  function drawAmbientWaves(time) {
+    ctx.save();
+    ctx.globalCompositeOperation = 'screen';
+    ctx.globalAlpha = 0.1;
+
+    const waveCount = 5;
+    for (let w = 0; w < waveCount; w++) {
+      const col = getColor(time * 0.18 + w * 1.5, w * 2.5);
+      ctx.strokeStyle = `rgb(${col[0]|0},${col[1]|0},${col[2]|0})`;
+      ctx.lineWidth = 1.5 + Math.sin(time * 0.1 + w) * 0.6;
+      ctx.shadowColor = `rgb(${col[0]|0},${col[1]|0},${col[2]|0})`;
+      ctx.shadowBlur = 25;
+
+      ctx.beginPath();
+      for (let x = 0; x < W; x += 4) {
+        const nx = x / W;
+        const yBase = H * 0.5 + (w - waveCount * 0.5) * 70;
+        const y = yBase
+          + Math.sin(nx * 4 + time * (0.1 + w * 0.02) + w) * 65
+          + Math.cos(nx * 2.5 - time * 0.07 + w * 2) * 45
+          + Math.sin(nx * 8 + time * 0.18) * 18;
+
+        if (x === 0) ctx.moveTo(x, y);
+        else ctx.lineTo(x, y);
+      }
+      ctx.stroke();
+    }
+
+    ctx.shadowBlur = 0;
+    ctx.restore();
+  }
+
+  // ─── Cosmic Clouds ──────────────────────────────────────────────
+  function drawCosmicClouds(time) {
+    ctx.save();
+    ctx.globalCompositeOperation = 'screen';
+    ctx.globalAlpha = 0.04;
+
+    const cloudCount = 5;
+    for (let c = 0; c < cloudCount; c++) {
+      const col = getColor(time * 0.12 + c * 2, c * 4);
+      const cx2 = W * (0.3 + 0.4 * Math.sin(time * 0.03 + c * 1.7));
+      const cy2 = H * (0.3 + 0.4 * Math.cos(time * 0.025 + c * 2.3));
+      const radius = 200 + 150 * Math.sin(time * 0.05 + c);
+
+      const grad = ctx.createRadialGradient(cx2, cy2, 0, cx2, cy2, radius);
+      grad.addColorStop(0, `rgba(${col[0]|0},${col[1]|0},${col[2]|0},0.6)`);
+      grad.addColorStop(0.5, `rgba(${col[0]|0},${col[1]|0},${col[2]|0},0.15)`);
+      grad.addColorStop(1, `rgba(${col[0]|0},${col[1]|0},${col[2]|0},0)`);
+
+      ctx.fillStyle = grad;
+      ctx.fillRect(cx2 - radius, cy2 - radius, radius * 2, radius * 2);
+    }
+
+    ctx.restore();
+  }
+
+  // ─── Fractal Overlay ────────────────────────────────────────────
+  function drawFractalOverlay(time) {
+    ctx.save();
+    ctx.globalCompositeOperation = 'screen';
+    ctx.globalAlpha = 0.06;
+
+    const segments = 7;
+    const col = getColor(time * 0.2, 0);
+
+    for (let s = 0; s < segments; s++) {
+      const baseAngle = (s / segments) * TAU + time * 0.03;
+      const armLen = Math.min(W, H) * 0.35;
+
+      ctx.strokeStyle = `rgb(${col[0]|0},${col[1]|0},${col[2]|0})`;
+      ctx.lineWidth = 0.8;
+      ctx.shadowColor = `rgb(${col[0]|0},${col[1]|0},${col[2]|0})`;
+      ctx.shadowBlur = 18;
+
+      ctx.beginPath();
+      for (let i = 0; i < 80; i++) {
+        const frac = i / 80;
+        const r = armLen * frac;
+        const spiralAngle = baseAngle + frac * 4 + Math.sin(frac * 8 + time * 0.15) * 0.7;
+        const x = cx + Math.cos(spiralAngle) * r;
+        const y = cy + Math.sin(spiralAngle) * r;
+        if (i === 0) ctx.moveTo(x, y);
+        else ctx.lineTo(x, y);
+      }
+      ctx.stroke();
+    }
+
+    ctx.shadowBlur = 0;
+    ctx.restore();
+  }
+
+  // ─── Mouse Kinetic Brush ────────────────────────────────────────
+  function drawKineticBrush() {
+    if (!mouse.active || mouse.speed < 1) return;
+
+    ctx.save();
+    ctx.globalCompositeOperation = 'screen';
+
+    const col = getColor(t * 0.25, mouse.x * 0.01);
+    const intensity = Math.min(mouse.speed / 25, 1);
+
+    // Soft glowing line from previous to current
+    ctx.strokeStyle = `rgba(${col[0]|0},${col[1]|0},${col[2]|0},${0.3 * intensity})`;
+    ctx.lineWidth = 1.5 + intensity * 5;
+    ctx.shadowColor = `rgb(${col[0]|0},${col[1]|0},${col[2]|0})`;
+    ctx.shadowBlur = 35;
+    ctx.beginPath();
+    ctx.moveTo(mouse.px, mouse.py);
+    ctx.lineTo(mouse.x, mouse.y);
+    ctx.stroke();
+
+    // Spawn brush particles (gentle but visible)
+    const count = Math.floor(mouse.speed * 0.5);
+    for (let i = 0; i < count; i++) {
+      const frac = i / count;
+      const x = lerp(mouse.px, mouse.x, frac) + (Math.random() - 0.5) * 18;
+      const y = lerp(mouse.py, mouse.y, frac) + (Math.random() - 0.5) * 18;
+      const vx = mouse.vx * 0.15 + (Math.random() - 0.5) * 2;
+      const vy = mouse.vy * 0.15 + (Math.random() - 0.5) * 2;
+      spawnParticle(
+        x, y, vx, vy,
+        1 + Math.random() * 2.5,
+        1.5 + Math.random() * 3,
+        col[0], col[1], col[2]
+      );
+    }
+
+    ctx.shadowBlur = 0;
+    ctx.restore();
+  }
+
+  // ─── Click Ripples ──────────────────────────────────────────────
+  function updateAndDrawRipples(dtSec) {
+    ctx.save();
+    ctx.globalCompositeOperation = 'screen';
+
+    for (let i = clickRipples.length - 1; i >= 0; i--) {
+      const rip = clickRipples[i];
+      rip.r += rip.speed * dtSec * 60;
+      rip.alpha -= dtSec * 0.5;
+
+      if (rip.alpha <= 0 || rip.r > rip.maxR) {
+        clickRipples.splice(i, 1);
+        continue;
+      }
+
+      const col = getColor(t * 0.25, rip.r * 0.01);
+      ctx.strokeStyle = `rgba(${col[0]|0},${col[1]|0},${col[2]|0},${rip.alpha * 0.5})`;
+      ctx.lineWidth = 1.5;
+      ctx.shadowColor = `rgb(${col[0]|0},${col[1]|0},${col[2]|0})`;
+      ctx.shadowBlur = 30;
+      ctx.beginPath();
+      ctx.arc(rip.x, rip.y, rip.r, 0, TAU);
+      ctx.stroke();
+
+      // Inner ring
+      ctx.strokeStyle = `rgba(${col[0]|0},${col[1]|0},${col[2]|0},${rip.alpha * 0.2})`;
+      ctx.lineWidth = 0.8;
+      ctx.beginPath();
+      ctx.arc(rip.x, rip.y, rip.r * 0.6, 0, TAU);
+      ctx.stroke();
+    }
+
+    ctx.shadowBlur = 0;
+    ctx.restore();
+  }
+
+  // ─── Glitch Flash ───────────────────────────────────────────────
+  function drawGlitchFlash() {
+    if (glitchFlash <= 0) return;
+    ctx.save();
+    ctx.globalCompositeOperation = 'screen';
+    ctx.globalAlpha = glitchFlash * 0.15;
+    ctx.fillStyle = '#fff';
+    ctx.fillRect(0, 0, W, H);
+
+    // Subtle glitch bars
+    if (glitchFlash > 0.2) {
+      ctx.globalAlpha = glitchFlash * 0.08;
+      for (let i = 0; i < 5; i++) {
+        const y = Math.random() * H;
+        const h = 1 + Math.random() * 8;
+        const shift = (Math.random() - 0.5) * 20;
+        ctx.fillStyle = `hsl(${Math.random() * 360}, 60%, 50%)`;
+        ctx.fillRect(shift, y, W, h);
+      }
+    }
+
+    ctx.restore();
+    glitchFlash -= dt * 1.2;
+    if (glitchFlash < 0) glitchFlash = 0;
+  }
+
+  // ─── Vortex at Mouse on Click ───────────────────────────────────
+  function drawMouseVortex() {
+    if (!mouse.down) return;
+
+    ctx.save();
+    ctx.globalCompositeOperation = 'screen';
+    ctx.globalAlpha = 0.15;
+
+    const arms = 5;
+    const col = getColor(t * 0.4, 0);
+
+    for (let a = 0; a < arms; a++) {
+      const baseAngle = (a / arms) * TAU + t * 0.25;
+      ctx.strokeStyle = `rgb(${col[0]|0},${col[1]|0},${col[2]|0})`;
+      ctx.lineWidth = 1;
+      ctx.shadowColor = `rgb(${col[0]|0},${col[1]|0},${col[2]|0})`;
+      ctx.shadowBlur = 25;
+
+      ctx.beginPath();
+      for (let r = 10; r < 120; r += 2) {
+        const angle = baseAngle + r * 0.03 + Math.sin(r * 0.05 + t * 1.0) * 0.25;
+        const x = mouse.x + Math.cos(angle) * r;
+        const y = mouse.y + Math.sin(angle) * r;
+        if (r === 10) ctx.moveTo(x, y);
+        else ctx.lineTo(x, y);
+      }
+      ctx.stroke();
+    }
+
+    ctx.shadowBlur = 0;
+    ctx.restore();
+  }
+
+  // ─── Main Render Loop ───────────────────────────────────────────
+  function frame(now) {
+    requestAnimationFrame(frame);
+
+    dt = Math.min((now - lastNow) / 1000, 0.05); // cap delta
+    lastNow = now;
+    t = now * 0.0007;  // Global time: peaceful but flowing
+
+    // ── Morph transition
+    if (morphT < 1) {
+      morphT = Math.min(1, morphT + dt * 0.45);  // Smooth, visible morphs
+      if (morphT >= 1) {
+        currentMode = { ...targetMode };
+      }
+    }
+
+    // ── Update flow field
+    updateFlowField(t);
+
+    // ── Trail effect (the "not clearing" hallucinogenic motion blur)
+    const trailA = lerp(currentMode.trailAlpha, targetMode.trailAlpha, morphT);
+    ctx.globalCompositeOperation = 'source-over';
+    ctx.fillStyle = `rgba(0,0,0,${trailA})`;
+    ctx.fillRect(0, 0, W, H);
+
+    // ── Spawn ambient particles
+    spawnAccum += dt * 40; // ~40 particles/sec — calm but alive
+    while (spawnAccum >= 1) {
+      spawnAmbient(1);
+      spawnAccum -= 1;
+    }
+
+    // ── Update particles
+    updateParticles(dt);
+
+    // ── Draw layers
+    drawCosmicClouds(t);
+    drawAmbientWaves(t);
+    drawFractalOverlay(t);
+    renderParticles();
+    drawKineticBrush();
+    drawMouseVortex();
+    updateAndDrawRipples(dt);
+    drawGlitchFlash();
+
+    // ── HUD fade
+    if (t > 6) document.getElementById('hud').style.opacity = '0';
+  }
+
+  // ── Kick off
+  requestAnimationFrame(frame);
+
+})();
+</script>
+</body>
+</html>
